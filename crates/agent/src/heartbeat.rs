@@ -721,6 +721,15 @@ impl HeartbeatLoop {
         Ok(())
     }
 
+    // Only a confirmed locked -> unlocked transition can trigger an early re-lock.
+    // A config push may have stopped managing the user since the last heartbeat.
+    async fn should_relock_on_unlock(&self, uid: u32, before: Option<bool>, after: Option<bool>) -> bool {
+        if (before, after) != (Some(true), Some(false)) || !self.locked_uids.lock().await.contains(&uid) {
+            return false;
+        }
+        self.db.lock().await.get_managed_uids().is_ok_and(|uids| uids.contains(&uid))
+    }
+
     async fn handle_session_event(
         &self,
         event: SessionEvent,
@@ -763,17 +772,28 @@ impl HeartbeatLoop {
                 }
             }
             SessionEvent::StateChanged { uid, session_id, state } => {
-                let known = session_states.get(&uid)
-                    .map(|states| states.contains_key(&session_id))
-                    .unwrap_or(false);
-                if !known {
+                let Some(previous) = session_states.get(&uid).and_then(|s| s.get(&session_id)).copied() else {
                     tracing::debug!("Ignoring state update for ended session uid={uid} session={session_id}");
                     return;
-                }
+                };
                 let was_counting = uid_is_counting(session_states, uid);
                 let db = self.db.lock().await;
                 let _ = db.upsert_session(uid, &session_id, state.idle != Some(false));
                 drop(db);
+                if self.should_relock_on_unlock(uid, previous.locked, state.locked).await
+                    && !crate::users::is_passwordless(uid)
+                {
+                    // Lock only this session, without restarting the grace timer. Finish
+                    // before processing a grant, but keep the heartbeat as a fallback
+                    // if logind stalls or the locker doesn't report unlocks.
+                    tracing::info!("Re-locking uid={uid} session={session_id} after unlock while blocked");
+                    let lock = crate::dbus::lock_sessions(std::slice::from_ref(&session_id));
+                    match tokio::time::timeout(Duration::from_secs(1), lock).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => tracing::warn!("Re-lock after unlock failed for uid={uid}: {e}"),
+                        Err(_) => tracing::warn!("Re-lock after unlock timed out for uid={uid}"),
+                    }
+                }
                 session_states.entry(uid).or_default().insert(session_id, state);
                 let is_counting = uid_is_counting(session_states, uid);
                 update_usage_timer(uid, was_counting, is_counting, active_since);
@@ -1343,6 +1363,8 @@ impl HeartbeatLoop {
                         }
                     }
                     EnforceAction::Warn => {
+                        // The user can unlock again. Leave the actual unlock to the desktop.
+                        self.locked_uids.lock().await.remove(&uid);
                         tracing::warn!("uid={uid} is approaching their limit (offline mode)");
                     }
                     EnforceAction::Allow => {
@@ -1862,6 +1884,42 @@ mod tests {
         hb.ask_about_login(crate::status_dbus::LoginCheck { uid: 1000, reply }).await.unwrap();
         assert!(answer.await.is_err());
         assert!(sent.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn only_a_confirmed_unlock_of_a_still_blocked_user_relocks() {
+        let (mut hb, _rx) = test_loop();
+        let (locked, unlocked) = (Some(true), Some(false));
+        assert!(!hb.should_relock_on_unlock(1000, locked, unlocked).await);
+
+        hb.arm_lock(1000).await;
+        assert!(hb.should_relock_on_unlock(1000, locked, unlocked).await);
+        assert!(!hb.should_relock_on_unlock(1001, locked, unlocked).await);
+        for (before, after) in [(None, unlocked), (locked, None), (unlocked, unlocked),
+                                (unlocked, locked), (locked, locked)] {
+            assert!(!hb.should_relock_on_unlock(1000, before, after).await);
+        }
+
+        hb.handle_server_message(update(EnforceAction::Allow)).await.unwrap();
+        assert!(!hb.should_relock_on_unlock(1000, locked, unlocked).await);
+        hb.arm_lock(1000).await;
+        hb.db.lock().await.apply_config_push(&[]).unwrap();
+        assert!(!hb.should_relock_on_unlock(1000, locked, unlocked).await);
+    }
+
+    #[tokio::test]
+    async fn offline_warning_lifts_a_previous_lock() {
+        let (hb, _rx) = test_loop();
+        let mut cfg = user_config(1000);
+        cfg.daily_limits = (0..7).map(|day_of_week| common::models::DailyLimit {
+            day_of_week, allowed_minutes: 5,
+        }).collect();
+        hb.db.lock().await.apply_config_push(&[cfg]).unwrap();
+        hb.arm_lock(1000).await;
+        let sessions = HashMap::from([(1000, HashMap::from([("1".into(), SessionUsageState::default())]))]);
+        let today = Local::now().date_naive().to_string();
+        hb.send_heartbeat(&sessions, &mut HashMap::new(), false, &today).await.unwrap();
+        assert!(!hb.locked_uids.lock().await.contains(&1000));
     }
 
     #[tokio::test]

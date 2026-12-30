@@ -56,6 +56,8 @@ Each profile has two locking modes (**Lock behavior** on the profile page):
 - **Default (keep tasks running off):** the session is locked, and after the grace period (5 minutes by default) the graphical session is terminated.
 - **Keep tasks running on:** the session is locked and re-locked for as long as access stays blocked, without terminating it. Apps and unsaved work keep running; once time is added, the child continues where they left off.
 
+If the desktop reports an unlock to logind while access is still blocked, the agent asks it to lock that session again immediately. This leaves the logout timer unchanged. The agent still repeats the lock on each heartbeat for desktops that don't report unlocks.
+
 In both modes **Lock** on the profile page zeroes the remaining time for today.
 
 Time windows are entered in the installation's time zone (Settings → Timezone) and converted to each computer's time zone.
