@@ -157,12 +157,14 @@ jwt_expiry_hours = 24
 The server address is not set here: the installer stores it with the agent's pairing, and `--reset` changes it ([re-pairing](#re-pairing-an-agent)). A `server_url` line from an older install is used only by an agent that is not paired yet.
 
 ```toml
-heartbeat_interval  = 10    # seconds
+heartbeat_interval  = 5     # seconds
 user_scan_interval  = 300   # seconds
 cache_ttl_hours     = 48
 min_uid             = 1000  # ignore system accounts below this UID
 app_tracking        = true  # per-app usage reports; false = don't scan, store or send them
 ```
+
+The agent checks time limits every 5 seconds by default. Set `heartbeat_interval = 10` to keep the previous rate of six heartbeats per minute. An explicit interval survives an upgrade.
 
 ### Environment variables
 

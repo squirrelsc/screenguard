@@ -47,7 +47,7 @@ pub struct AgentConfig {
     pub app_tracking: bool,
 }
 
-fn default_heartbeat_interval() -> u64 { 10 }
+fn default_heartbeat_interval() -> u64 { 5 }
 fn default_user_scan_interval() -> u64 { 300 }
 fn default_cache_ttl_hours() -> u64 { 48 }
 fn default_min_uid() -> u32 { 1000 }
@@ -86,6 +86,15 @@ pub fn load(path: Option<&str>) -> Result<AgentConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heartbeat_defaults_to_five_seconds_unless_configured() {
+        assert_eq!(AgentConfig::default().heartbeat_interval, 5);
+        let cfg: AgentConfig = toml::from_str("").unwrap();
+        assert_eq!(cfg.heartbeat_interval, 5);
+        let cfg: AgentConfig = toml::from_str("heartbeat_interval = 10").unwrap();
+        assert_eq!(cfg.heartbeat_interval, 10);
+    }
 
     #[test]
     fn app_tracking_defaults_on_and_can_be_disabled() {

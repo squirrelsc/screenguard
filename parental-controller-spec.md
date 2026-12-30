@@ -148,7 +148,7 @@ Sent on startup and whenever local users change (periodic scan).
 Root/system users (UID < 1000 typically) are never reported.
 
 #### `heartbeat`
-Sent every **10 seconds** while any managed user has a relevant graphical session.
+Sent every **5 seconds** by default. With no managed graphical sessions, the agent sends an empty heartbeat.
 
 ```json
 {
@@ -157,7 +157,7 @@ Sent every **10 seconds** while any managed user has a relevant graphical sessio
     "users": [
       {
         "local_uid": 1000,
-        "active_seconds_since_last": 10,
+        "active_seconds_since_last": 5,
         "idle": false,
         "session_count": 1
       }
@@ -405,8 +405,8 @@ pub enum UserStatus {
 # If set, agent connects directly to this server instead of using mDNS discovery.
 # server_url = "wss://192.168.1.100:8443"
 
-# Heartbeat interval in seconds (default: 10)
-heartbeat_interval = 10
+# Heartbeat interval in seconds (default: 5)
+heartbeat_interval = 5
 
 # How often to scan for local user changes, in seconds (default: 300)
 user_scan_interval = 300
@@ -532,9 +532,9 @@ CREATE TABLE agent_state (
 - A session counts only when it is active, unlocked, and non-idle. Unknown property values fail closed and do not count.
 - Multiple sessions for the same user count time only **once** — the UID counts if at least one session qualifies.
 
-#### Heartbeat Loop (every 10 seconds)
+#### Heartbeat Loop (every 5 seconds by default)
 1. For each managed user with ≥1 relevant graphical session:
-   - Calculate `active_seconds_since_last` (10s if continuously active, unlocked, and non-idle; less if it stopped qualifying mid-interval).
+   - Calculate `active_seconds_since_last` (up to one configured interval of active, unlocked, non-idle time).
 2. Send `heartbeat` message to server.
 3. Receive `remaining_update` in response.
 4. Store in `server_remaining` table.
